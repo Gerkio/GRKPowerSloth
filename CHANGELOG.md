@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+## [7.0.0] - 2026-12-13
+
+Actualización mayor de arquitectura, rendimiento, fiabilidad nativa Windows, accesibilidad WCAG 2.1 y UX sin nuevas dependencias externas (reducido a solo `PyQt6` y `psutil`).
+
+### ✨ Features
+- **Acción Bloquear equipo (`PowerAction.LOCK`)**: nueva acción no destructiva (`LockWorkStation`) integrada en UI, calendario, historial y modo compacto.
+- **Autostart elevado fiable en Windows (Task Scheduler COM `ITaskService`)**: migración desde `HKCU\...\Run` (bloqueado por Windows con `uac_admin=True`) a tarea `GRKPowerSloth_Autostart` (`LogonTrigger`, `HighestAvailable`, soporte batería y `--minimized`), con limpieza automática de la clave `Run` heredada.
+- **Instancia única nativa Win32 y CLI ligero**: `SingleInstanceGuard` (`CreateMutexW` + `RegisterWindowMessageW`) despierta y trae al frente la ventana existente sin cargar `PyQt6` ni `QtNetwork`. Nuevos argumentos `--minimized` (arranque directo en bandeja) y `--abort-shutdown` (`shutdown.exe /a`).
+- **Pre-chequeo de hardware/SO y botón de abortar apagado**: verificación previa de `IsPwrHibernateAllowed`, `IsPwrSuspendAllowed` y `GetFirmwareType` (UEFI) antes de iniciar; acción de menú para cancelar apagados pendientes (`shutdown.exe /a`).
+- **Progreso nativo en la barra de tareas (`ITaskbarList3`)**: barra verde/ámbar/roja/indeterminada directamente sobre el icono de la barra de tareas de Windows vía COM `ctypes` puro.
+- **Bandeja permanente y supervivencia tras suspensión/hibernación/bloqueo**: el icono de bandeja se mantiene visible con estado en vivo y acciones rápidas (`+15 min`, Detener, Modo Compacto); tras `SLEEP`/`HIBERNATE`/`LOCK` la app permanece abierta para preservar `ScheduleManager`.
+- **UX de productividad y accesibilidad**: presets rápidos de cuenta regresiva (`15m`/`30m`/`1h`/`2h`), atajos de teclado (`Ctrl+Enter`, `Esc`, `Ctrl+M`, `Ctrl+Shift+H`, `Ctrl+Shift+S`, `F5`), pausa/reanudación de monitoreo, selección de formato `12h`/`24h`, tiempo de confirmación de inactividad configurable (`30s`/`40s`/`60s`/`120s`) y carpeta de descargas personalizada.
+- **Historial filtrable y exportable + diagnóstico**: búsqueda de texto, filtro de errores, columna de motivo y exportación a CSV/JSON; botón "Copiar diagnóstico" en *Acerca de* con entorno y últimas 25 líneas del log rotativo.
+- **Modo 100% portable opcional y logs rotativos**: presencia de `portable.flag` redirige datos/logs a `./data/`; logging rotativo UTF-8 (`2×512 KB`) + `faulthandler` en `crash.log`.
+- **Calendario inteligente**: detección de conflictos en ±5 min al crear/editar eventos y reconciliación al reanudar Windows (`WM_POWERBROADCAST`) registrando eventos perdidos durante suspensión sin disparar apagados sorpresa.
+- **OTA endurecido con stdlib y SHA-256**: migrado de `requests` a `urllib.request` con caché `ETag`, allowlist HTTPS de dominios GitHub, verificación de cabecera PE + SHA-256 y script de reemplazo con `chcp 65001`, reintentos y rollback.
+
+### 🚀 Rendimiento, Memoria y Empaquetado
+- **Iconos vectoriales `QPainter`/`QIcon` (0 emojis en UI)**: eliminación total de glifos emoji en `ui/` y `managers/localization_manager.py`, evitando la carga pesada de `Segoe UI Emoji` y ahorrando RAM y tiempo de arranque.
+- **Eliminación de `pywin32` y `requests`**: enumeración de ventanas y COM de Windows migrados a `ctypes` puro; OTA migrado a `urllib.request` de stdlib.
+- **Importación lazy integral**: `services/__init__.py`, `managers/__init__.py`, `ui/__init__.py`, `presenters/__init__.py` y `ProcessMonitorService` bajo demanda (sin cargar `psutil` ni diálogos al arrancar en modo Cuenta Regresiva).
+- **Muestreo de procesos off-thread**: `ProcessMonitorService` ejecuta todo el sondeo de I/O, red por NIC física filtrada y escaneo acotado (`libraryfolders.vdf` + `appmanifest_*.acf` + `os.scandir`) en un `QThread` dedicado sin bloquear la interfaz.
+- **Empaquetado limpio en `GRK_PowerSloth.spec`**: `datas` reducido únicamente a `app_icon.ico` (eliminando 105 archivos `.py`/`.pyc` duplicados), `hiddenimports=[]`, exclusión de binarios Qt6 no usados (`opengl32sw.dll`, `Qt6Pdf`, `Qt6Network`, `Qt6Svg`, etc.), `VSVersionInfo` dinámico desde `models/version.py` e icono recomprimido.
+
+### 🐛 Bug Fixes & Robustez
+- **Corrección crítica de pérdida de ajustes al iniciar**: guard `_is_loading` en `MainPresenter._on_form_loaded()` y `QSignalBlocker` en todos los setters de `MainWindow` evitan sobrescribir `settings.json` con defaults de los widgets en el arranque.
+- **Acciones de energía verificadas**: `shutdown.exe` resuelto en `%SystemRoot%\System32\shutdown.exe` con `CREATE_NO_WINDOW` y validación de `returncode`; `SetSuspendState` habilita `SeShutdownPrivilege` y valida el valor de retorno.
+- **Eliminación de deriva de reloj y fugas de Keep Awake**: temporización sobre `time.monotonic()` (Countdown) y wall-clock (Hora Fija), liberación garantizada de `SetThreadExecutionState` en todos los caminos de salida/error/monitoreo y cierre idempotente unificado (`shutdown()` + `commitDataRequest`).
+- **Historial real y eventos programados sin carreras**: todas las ejecuciones (Countdown, Hora Fija, Monitor y Calendario) registran su resultado real (éxito/cancelación/error); los eventos programados no mutan la UI activa y tienen guard reentrante contra `WarningDialog` duplicados.
+- **Monitor de descargas sin falsos positivos**: validación de `create_time` contra reciclaje de PID, exclusión de `other_bytes` en I/O, manejo explícito de `AccessDenied` y reloj monotónico.
+- **Persistencia tolerante a corrupción**: `atomic_write_json` con `flush` + `os.fsync`, reintentos en `PermissionError`, respaldo `.bak`, cuarentena `.corrupt.<ts>.bak` y validación/coerción estricta en `AppSettings` (`schema_version=2`) y `ScheduledEvent`.
+- **QSS, contraste WCAG 2.1 y limpieza**: sustitución de `data:image/svg+xml` rotos por activos `@2x` en `QTemporaryDir`, contraste ≥ 4.5:1 AA en los 6 temas (AAA en Alto Contraste), limpieza determinista de diálogos modales y retirada del toggle placebo de `watchdog.py`.
+
 ## [6.3.0] - 2026-10-28
 
 Actualización de alta fidelidad para el monitor de actividad y optimización del espacio de interfaz de usuario. Perfecciona la detección del fin de descargas mediante fusión de sensores sin requerir entradas adicionales del usuario, reduce un 15% las dimensiones de las ventanas en pantalla y erradica de raíz el error de `LoadLibrary` en ejecutables congelados.

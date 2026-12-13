@@ -1,44 +1,178 @@
 # -*- coding: utf-8 -*-
 """
-GRK PowerSloth - Python Version
-Punto de entrada de la aplicación.
+GRK PowerSloth - Punto de entrada de la aplicación.
 
-Equivalente a Program.cs
+Equivalente a Program.cs.
+Uso:
+    GRK_PowerSloth.exe [--minimized] [--abort-shutdown]
+    python main.py [--minimized] [--abort-shutdown]
 
-Uso: python main.py
-
-NOTA: Esta aplicación REQUIERE privilegios de administrador.
-      Si no se ejecuta como admin, se relanzará automáticamente con UAC.
+NOTA: Esta aplicación requiere privilegios de administrador en Windows.
+      Si no se ejecuta elevada, se relanza automáticamente vía UAC.
 """
 
-import sys
-import os
+import atexit
 import ctypes
+from ctypes import POINTER, wintypes
+from dataclasses import dataclass
+import faulthandler
+import logging
+from logging.handlers import RotatingFileHandler
+import os
 from pathlib import Path
+import subprocess
+import sys
+import threading
+from typing import Optional, Sequence, Tuple
+
+from models.version import APP_NAME, APP_VERSION
+from services.settings_manager import get_logs_dir
+from services.system_integration import SingleInstanceGuard, SystemIntegration
+
+logger = logging.getLogger("powersloth")
+_CRASH_LOG_HANDLE = None
+
+# Mensajes pre-Qt para denegación UAC localizados según GetUserDefaultUILanguage().
+_UAC_FALLBACK_MESSAGES = {
+    "es": (
+        "GRK PowerSloth - Permisos requeridos",
+        "Esta aplicación requiere privilegios de administrador para funcionar.\n\n"
+        "Por favor, ejecute la aplicación como administrador.",
+    ),
+    "en": (
+        "GRK PowerSloth - Administrator Privileges Required",
+        "This application requires administrator privileges to run.\n\n"
+        "Please run the application as administrator.",
+    ),
+    "pt": (
+        "GRK PowerSloth - Privilégios necessários",
+        "Este aplicativo requer privilégios de administrador para funcionar.\n\n"
+        "Por favor, execute o aplicativo como administrador.",
+    ),
+    "fr": (
+        "GRK PowerSloth - Privilèges requis",
+        "Cette application nécessite des privilèges d'administrateur pour fonctionner.\n\n"
+        "Veuillez exécuter l'application en tant qu'administrateur.",
+    ),
+}
 
 
-# ===== VERIFICACIÓN DE PRIVILEGIOS (ANTES DE IMPORTAR PyQt6) =====
+@dataclass(frozen=True, slots=True)
+class CliOptions:
+    minimized: bool = False
+    abort_shutdown: bool = False
+
+
+def parse_cli_args(argv: Optional[Sequence[str]] = None) -> CliOptions:
+    """Parser CLI ligero (sin dependencias ni argparse) ejecutado antes de importar PyQt6."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    normalized = {a.strip().lower() for a in args}
+    return CliOptions(
+        minimized="--minimized" in normalized,
+        abort_shutdown="--abort-shutdown" in normalized,
+    )
+
+
+def _get_os_uac_messages() -> Tuple[str, str]:
+    """Obtiene título y cuerpo del aviso UAC acorde al idioma del sistema Windows."""
+    lang_code = "en"
+    try:
+        lang_id = int(ctypes.windll.kernel32.GetUserDefaultUILanguage())
+        primary = lang_id & 0x3FF
+        if primary == 0x0A:
+            lang_code = "es"
+        elif primary == 0x16:
+            lang_code = "pt"
+        elif primary == 0x0C:
+            lang_code = "fr"
+    except Exception:
+        pass
+    return _UAC_FALLBACK_MESSAGES[lang_code]
+
+
+def setup_logging() -> Path:
+    """Configura log rotativo UTF-8 (2×512 KB), faulthandler y threading.excepthook."""
+    global _CRASH_LOG_HANDLE
+    logs_dir = get_logs_dir()
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    log_path = logs_dir / "powersloth.log"
+
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+
+    if not any(isinstance(h, RotatingFileHandler) for h in root_logger.handlers):
+        try:
+            handler = RotatingFileHandler(
+                log_path,
+                maxBytes=512 * 1024,
+                backupCount=2,
+                encoding="utf-8",
+                errors="replace",
+            )
+            handler.setFormatter(
+                logging.Formatter(
+                    "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+                    datefmt="%Y-%m-%d %H:%M:%S",
+                )
+            )
+            root_logger.addHandler(handler)
+        except OSError:
+            pass
+
+    if _CRASH_LOG_HANDLE is None:
+        try:
+            crash_path = logs_dir / "crash.log"
+            _CRASH_LOG_HANDLE = open(crash_path, "a", encoding="utf-8", errors="replace")
+            faulthandler.enable(file=_CRASH_LOG_HANDLE, all_threads=True)
+            atexit.register(_close_crash_log)
+        except OSError:
+            pass
+
+    threading.excepthook = _thread_exception_handler
+    return log_path
+
+
+def _close_crash_log() -> None:
+    global _CRASH_LOG_HANDLE
+    if _CRASH_LOG_HANDLE is not None:
+        try:
+            faulthandler.disable()
+        except Exception:
+            pass
+        try:
+            _CRASH_LOG_HANDLE.close()
+        except Exception:
+            pass
+        _CRASH_LOG_HANDLE = None
+
+
+def _thread_exception_handler(args: threading.ExceptHookArgs) -> None:
+    if issubclass(args.exc_type, SystemExit):
+        return
+    logger.critical(
+        "Excepción no controlada en hilo %s",
+        getattr(args.thread, "name", "unknown"),
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+    )
+
+
+# ===== ELEVACIÓN DE PRIVILEGIOS (ANTES DE IMPORTAR PyQt6) =====
 
 def is_admin() -> bool:
-    """Detecta si la aplicación se ejecuta con privilegios de administrador."""
+    """Detecta si el proceso actual corre con privilegios de administrador."""
     try:
-        return ctypes.windll.shell32.IsUserAnAdmin() != 0
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         return False
 
 
-def run_as_admin():
-    """
-    Relanza el script o ejecutable con privilegios de administrador usando UAC.
-    En modo ejecutable portable (PyInstaller), relanza el .exe sin pasar rutas temporales
-    y limpiando variables de entorno de extracción temporal.
-    """
-    if getattr(sys, 'frozen', False):
-        python_exe = sys.executable
-        # Si es un ejecutable congelado, pasar únicamente los argumentos adicionales de línea de comandos
-        params = ' '.join([f'"{arg}"' for arg in sys.argv[1:]])
-        # Limpiar _MEIPASS2 del entorno para evitar que la nueva instancia
-        # intente reutilizar la carpeta temporal que el proceso saliente eliminará
+def run_as_admin() -> bool:
+    """Relanza el script o ejecutable con elevación UAC limpiando variables `_MEIPASS`."""
+    if getattr(sys, "frozen", False):
+        exe_path = Path(sys.executable).resolve()
+        target_exe = str(exe_path)
+        params = subprocess.list2cmdline(sys.argv[1:])
+        working_dir = str(exe_path.parent)
         os.environ.pop("_MEIPASS", None)
         os.environ.pop("_MEIPASS2", None)
         try:
@@ -47,171 +181,190 @@ def run_as_admin():
         except Exception:
             pass
     else:
-        # Modo desarrollo (ejecución directa de script .py)
         script_path = Path(__file__).resolve()
+        venv_pythonw = script_path.parent / ".venv" / "Scripts" / "pythonw.exe"
         venv_python = script_path.parent / ".venv" / "Scripts" / "python.exe"
-        if venv_python.exists():
-            python_exe = str(venv_python)
+        if venv_pythonw.exists():
+            target_exe = str(venv_pythonw)
+        elif venv_python.exists():
+            target_exe = str(venv_python)
         else:
-            python_exe = sys.executable
-        params = f'"{script_path}"'
-        if len(sys.argv) > 1:
-            extra_args = ' '.join([f'"{arg}"' for arg in sys.argv[1:]])
-            params = f'{params} {extra_args}'
-    
-    # Ejecutar con elevación UAC
-    # ShellExecuteW devuelve un valor > 32 si tiene éxito
+            current_py = Path(sys.executable).resolve()
+            pythonw = current_py.with_name("pythonw.exe")
+            target_exe = str(pythonw if pythonw.exists() else current_py)
+        params = subprocess.list2cmdline([str(script_path), *sys.argv[1:]])
+        working_dir = str(script_path.parent)
+
     result = ctypes.windll.shell32.ShellExecuteW(
-        None,           # hwnd
-        "runas",        # operación (solicitar elevación)
-        python_exe,     # ejecutable
-        params,         # parámetros
-        None,           # directorio de trabajo
-        1               # nShowCmd (SW_SHOWNORMAL)
+        None,
+        "runas",
+        target_exe,
+        params,
+        working_dir,
+        1,  # SW_SHOWNORMAL
     )
-    
-    return result > 32  # True si se lanzó exitosamente
+    return int(result) > 32
 
 
-# ===== VERIFICACIÓN OBLIGATORIA AL INICIO =====
-
-if not is_admin():
-    # No somos admin, intentar relanzar con elevación
-    if run_as_admin():
-        # Se lanzó la versión elevada, salir de esta instancia
-        sys.exit(0)
-    else:
-        # El usuario canceló UAC o hubo un error
-        # Mostrar mensaje y salir
-        ctypes.windll.user32.MessageBoxW(
-            0,
-            "Esta aplicación requiere privilegios de administrador para funcionar.\n\n"
-            "Por favor, ejecute la aplicación como administrador.",
-            "GRK PowerSloth - Permisos requeridos",
-            0x10  # MB_ICONERROR
-        )
-        sys.exit(1)
-
-
-# ===== AHORA QUE SOMOS ADMIN, IMPORTAR PyQt6 Y EJECUTAR =====
-
-from PyQt6.QtWidgets import QApplication, QMessageBox
-from PyQt6.QtCore import Qt, QLockFile, QDir
-
-
-def global_exception_handler(exctype, value, traceback):
-    """
-    Robustez: Captura errores no controlados para que la app no desaparezca sin dejar rastro.
-    """
-    # Permitir Ctrl+C en consola
-    if exctype == KeyboardInterrupt:
-        sys.__excepthook__(exctype, value, traceback)
+def ensure_admin() -> None:
+    """Asegura privilegios de administrador antes de cargar PyQt6."""
+    if is_admin():
         return
-        
-    # Intentar obtener mensajes localizados
-    try:
-        from managers.localization_manager import LocalizationManager
-        title = LocalizationManager.get("error_critical_title")
-        if title == "error_critical_title": title = "Critical Error"
-        
-        # Formatear mensaje
-        base_msg = LocalizationManager.get("error_unexpected")
-        if base_msg == "error_unexpected": 
-            base_msg = "An unexpected error has occurred:\n\n{0}\n\nThe application must close."
-        
-        error_msg = base_msg.format(value)
-    except:
-        title = "GRK PowerSloth Error"
-        error_msg = f"An unexpected error has occurred:\n\n{value}\n\nThe application must close."
-    
-    # Intentar mostrar diálogo visual
-    try:
-        if QApplication.instance():
-            # Asegurarse de que no esté oculto o minimizado permanentemente
-            QMessageBox.critical(None, title, error_msg)
-        else:
-            # Fallback nativo
-            ctypes.windll.user32.MessageBoxW(0, error_msg, title, 0x10)
-    except:
-        pass
-        
-    # Llamar al hook original (imprime en stderr)
-    sys.__excepthook__(exctype, value, traceback)
+    if run_as_admin():
+        sys.exit(0)
+    title, body = _get_os_uac_messages()
+    ctypes.windll.user32.MessageBoxW(0, body, title, 0x10)  # MB_ICONERROR
     sys.exit(1)
 
-# Asignar el manejador global
-sys.excepthook = global_exception_handler
+
+def _hide_own_console_if_standalone() -> None:
+    """Oculta la consola en modo dev únicamente si pertenece en exclusiva a este proceso."""
+    if getattr(sys, "frozen", False):
+        return
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+        kernel32.GetConsoleWindow.argtypes = []
+        kernel32.GetConsoleWindow.restype = wintypes.HWND
+        kernel32.GetConsoleProcessList.argtypes = [POINTER(wintypes.DWORD), wintypes.DWORD]
+        kernel32.GetConsoleProcessList.restype = wintypes.DWORD
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+
+        hwnd = kernel32.GetConsoleWindow()
+        if not hwnd:
+            return
+        pids = (wintypes.DWORD * 4)()
+        proc_count = kernel32.GetConsoleProcessList(pids, 4)
+        # Solo ocultar si ningún terminal interactivo padre (PowerShell/WT/VSCode) comparte consola.
+        if proc_count == 1:
+            user32.ShowWindow(hwnd, 0)  # SW_HIDE
+    except Exception:
+        pass
 
 
-def main():
-    """Función principal de la aplicación (solo se ejecuta con permisos de admin)"""
-    
-    # Habilitar DPI awareness para pantallas de alta resolución
+# ===== MANEJADOR GLOBAL DE EXCEPCIONES THREAD-SAFE =====
+
+def global_exception_handler(exctype, value, tb) -> None:
+    """Captura excepciones no controladas, escribe traceback al log y notifica con seguridad."""
+    if issubclass(exctype, KeyboardInterrupt):
+        if sys.stderr is not None:
+            sys.__excepthook__(exctype, value, tb)
+        return
+
+    logger.critical("Excepción no controlada fatal", exc_info=(exctype, value, tb))
+
+    try:
+        from managers.localization_manager import LocalizationManager
+
+        title = LocalizationManager.get("error_critical_title")
+        if title == "error_critical_title":
+            title = "Critical Error"
+        base_msg = LocalizationManager.get("error_unexpected")
+        if base_msg == "error_unexpected":
+            base_msg = "An unexpected error has occurred:\n\n{0}\n\nThe application must close."
+        error_msg = base_msg.format(value)
+    except Exception:
+        title = f"{APP_NAME} Error"
+        error_msg = f"An unexpected error has occurred:\n\n{value}\n\nThe application must close."
+
+    shown = False
+    try:
+        from PyQt6.QtCore import QThread
+        from PyQt6.QtWidgets import QApplication, QMessageBox
+
+        app = QApplication.instance()
+        if app is not None and QThread.currentThread() == app.thread():
+            QMessageBox.critical(None, title, error_msg)
+            shown = True
+    except Exception:
+        pass
+
+    if not shown:
+        try:
+            ctypes.windll.user32.MessageBoxW(0, error_msg, title, 0x10)
+        except Exception:
+            pass
+
+    if sys.stderr is not None:
+        sys.__excepthook__(exctype, value, tb)
+    sys.exit(1)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Punto de entrada principal de GRK PowerSloth."""
+    cli = parse_cli_args(argv)
+    setup_logging()
+
+    # Comando rápido CLI: abortar apagado pendiente sin cargar PyQt6 ni esperar singleton.
+    if cli.abort_shutdown:
+        aborted = SystemIntegration.abort_shutdown()
+        logger.info("CLI --abort-shutdown ejecutado (aborted=%s).", aborted)
+        sys.exit(0 if aborted else 1)
+
+    ensure_admin()
+
+    # Instancia única Win32 antes de cargar PyQt6 (la 2ª instancia despierta la 1ª y sale en ~15ms).
+    guard = SingleInstanceGuard()
+    if not guard.acquire():
+        logger.info("Instancia previa detectada; enviando señal de despertar y saliendo.")
+        guard.notify_existing_instance()
+        sys.exit(0)
+
+    _hide_own_console_if_standalone()
+    sys.excepthook = global_exception_handler
+
+    # ===== AHORA IMPORTAR PyQt6 Y ARRANCAR LA UI =====
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication
+
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
-    
-    # Crear aplicación Qt
+
     app = QApplication(sys.argv)
-    app.setApplicationName("GRK PowerSloth")
-    app.setApplicationVersion("6.3.0")  # Optimization & Stability Version
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
     app.setOrganizationName("Gerkio")
+    # Necesario para sobrevivir oculta en bandeja al cerrar diálogos secundarios o con --minimized.
+    app.setQuitOnLastWindowClosed(False)
 
-    # ===== SINGLETON CHECK (Instancia Única) =====
-    # Evitar múltiples instancias consumiendo recursos
-    lock_file = QLockFile(QDir.temp().absoluteFilePath("grk_powersloth_instance.lock"))
-    # Intentar adquirir el bloqueo con un timeout de 100ms
-    # QLockFile es inteligente: si el proceso dueño murió, roba el lock.
-    if not lock_file.tryLock(100):
-        # Ya existe una instancia. Pre-cargar idioma del usuario para localizar el aviso.
-        try:
-            from services.settings_manager import SettingsManager
-            from managers.localization_manager import LocalizationManager
-            from models.enums import Language
-            settings = SettingsManager.load()
-            LocalizationManager.set_language(Language(settings.current_language))
-            msg = LocalizationManager.get("singleton_message")
-        except Exception:
-            msg = "GRK PowerSloth is already running.\nCheck the system tray (icon next to the clock)."
-        QMessageBox.warning(None, "GRK PowerSloth", msg)
-        lock_file.unlock()
-        sys.exit(0)
-
-    # Mantener referencia global para que no se recolecte y libere el lock
-    app._lock_file = lock_file
-
-    # ===== OCULTAR CONSOLA (Limpieza Visual) =====
-    # Si se ejecuta como script (.py) fuera de un EXE windowed, ocultar la ventana negra.
-    try:
-        if not getattr(sys, 'frozen', False):  # Solo si NO es un EXE congelado (PyInstaller maneja el EXE)
-            user32 = ctypes.windll.user32
-            kernel32 = ctypes.windll.kernel32
-            hwnd = kernel32.GetConsoleWindow()
-            if hwnd != 0:
-                user32.ShowWindow(hwnd, 0)  # 0 = SW_HIDE
-    except:
-        pass
-    
-    # Importar módulos de la aplicación
-    from ui.main_window import MainWindow
+    from managers.theme_manager import ThemeManager
     from presenters.main_presenter import MainPresenter
-    
-    # Patrón MVP:
-    # 1. Crear la Vista
+    from ui.main_window import MainWindow
+
     view = MainWindow()
-    
-    # 2. Crear el Presentador y pasarle la Vista
+    view.set_wake_message_id(guard.wake_message_id)
+
     presenter = MainPresenter(view)
 
-    # Red de seguridad: la salida desde la bandeja llama a QApplication.quit()
-    # sin disparar closeEvent, así que forzamos el flush de settings diferidos.
-    app.aboutToQuit.connect(presenter._flush_settings)
+    app.aboutToQuit.connect(presenter.shutdown)
+    app.commitDataRequest.connect(lambda _sm: presenter.flush_on_session_end())
 
-    # 3. Mostrar la Vista
-    view.show()
-    
-    # 4. Ejecutar el loop de eventos
-    sys.exit(app.exec())
+    logger.info(
+        "%s v%s iniciado (minimized=%s, frozen=%s).",
+        APP_NAME,
+        APP_VERSION,
+        cli.minimized,
+        getattr(sys, "frozen", False),
+    )
+
+    try:
+        if cli.minimized:
+            # Reservar HWND nativo manteniendo la ventana oculta para recibir wake-up y WM_POWERBROADCAST.
+            int(view.winId())
+            presenter.initialize_minimized()
+        else:
+            view.show()
+
+        exit_code = app.exec()
+    finally:
+        presenter.shutdown()
+        ThemeManager.cleanup_temp_assets()
+        guard.release()
+
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

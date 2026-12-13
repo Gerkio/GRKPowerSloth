@@ -1,42 +1,44 @@
-# 🦥 GRK PowerSloth
+# GRK PowerSloth
 
 **El programador de apagado definitivo para Windows.**  
-Automatiza el apagado, reinicio o suspensión de tu PC basándose en tiempo o actividad de procesos. Ideal para dejar renderizando, descargando o compilando por la noche.
+Automatiza el apagado, reinicio, suspensión, hibernación, reinicio a UEFI o bloqueo de tu PC basándose en tiempo, horario o actividad de procesos y descargas.
 
-## ✨ Novedades en v6.3.0
+## Novedades en v7.0.0
 
-Actualización centrada en la **alta fidelidad del monitor de actividad** y **optimización del espacio de interfaz** (-15% más compacta).
+Actualización mayor centrada en **rendimiento, fiabilidad nativa de Windows, accesibilidad WCAG 2.1 y cero dependencias innecesarias**.
 
-*   **🌐 Al terminar descarga (Alta Fidelidad):** Detección inteligente de fin de descargas en navegadores, Steam y lanzadores mediante fusión de sensores (red global, I/O de disco de la familia de procesos y bloqueos de archivos `.crdownload`/`.part`), ignorando telemetría de fondo y contemplando la descompresión en disco.
-*   **📐 Interfaz 15% más compacta:** Ancho estándar reducido de 480px a 408px, Mini Controller estilizado a 336x78px y erradicación del espacio muerto vertical de 550px.
-*   **⚡ Soporte multi-proceso:** Detección de árboles de procesos para Chrome, Edge, Firefox, Steam y Epic Games sin requerir configuraciones complejas.
-*   **🛡️ Estabilidad de ejecución portable:** Solución definitiva al error de carga de DLLs (`LoadLibrary` en `_MEIPASS`) al relanzar o actualizar la aplicación.
-*   **🌍 Localización al 100%:** Términos, estados de telemetría en tiempo real y diálogos sincronizados en Español, Inglés, Portugués y Francés.
+*   **Ultra-ligero (solo 2 dependencias: `PyQt6` + `psutil`):** Eliminadas `pywin32` y `requests` migrando Win32/COM a `ctypes` puro y OTA a `urllib.request`, con carga diferida (`lazy`) de módulos y cero emojis en la interfaz (iconos vectoriales `QPainter`/`QIcon`).
+*   **Autostart elevado real y CLI nativo:** Inicio con Windows mediante Task Scheduler COM (`ITaskService`, `HighestAvailable`, soporte batería y `--minimized`), instancia única nativa Win32 que trae la ventana existente al frente y comando `--abort-shutdown` (`shutdown.exe /a`).
+*   **Acciones de energía verificadas + Bloquear PC (`LOCK`):** Pre-chequeo de soporte de hibernación/suspensión/UEFI antes de iniciar, privilegio `SeShutdownPrivilege` gestionado explícitamente, progreso nativo en la barra de tareas (`ITaskbarList3`), bandeja permanente y supervivencia de la app tras suspender, hibernar o bloquear.
+*   **Monitor de descargas off-thread:** Sondeo de I/O, red por NIC física filtrada, librerías Steam (`libraryfolders.vdf` + `appmanifest_*.acf`) y descargas parciales en `QThread` dedicado sin bloquear la interfaz, con pausa/reanudación, timeout configurable y carpeta de descargas personalizada.
+*   **Productividad, Historial y Diagnóstico:** Presets rápidos (`15m`/`30m`/`1h`/`2h`), atajos de teclado (`Ctrl+Enter`, `Esc`, `Ctrl+M`), formato `12h`/`24h`, historial filtrable y exportable (CSV/JSON), modo portable (`portable.flag`), logs rotativos y botón *Copiar diagnóstico* en *Acerca de*.
+*   **OTA endurecido con SHA-256:** Verificación de dominio HTTPS GitHub, cabecera PE, digest SHA-256, caché `ETag` y reemplazo seguro con rollback automático.
 
 > Para el detalle completo de cambios, ver [`CHANGELOG.md`](CHANGELOG.md).
 
-## 🚀 Características Principales
+## Características Principales
 
-*   **⏱️ Modos de Disparo Flexibles:**
-    *   **Cuenta Regresiva:** "Apagar en 2 horas".
-    *   **Hora Fija:** "Apagar a las 03:00 AM".
-    *   **Monitor de Actividad:** "Apagar cuando termine de renderizar" o "Cuando la red esté inactiva".
-*   **🎨 Temas Visuales Premium:** Nordic Night, Dracula, Blood Moon, Dark & Light y Alto Contraste.
-*   **🌍 Multi-idioma:** Español, Inglés, Portugués, Francés.
-*   **🚀 Auto-Update (OTA):** Actualizaciones automáticas desde la app.
-*   **🔧 Herramientas Útiles:** Forzar cierre de apps y modo "Keep Awake".
+*   **Modos de Disparo Flexibles:**
+    *   **Cuenta Regresiva:** presets rápidos y ajuste dinámico con reloj monotónico sin deriva.
+    *   **Hora Fija:** resistente a suspensiones del equipo con indicador de día siguiente y formato 12h/24h.
+    *   **Monitor de Actividad:** al cerrar un proceso o al terminar una descarga (navegadores, Steam, Epic, Battle.net, GOG, Xbox, EA, qBittorrent/IDM).
+    *   **Calendario de Eventos:** programación única, diaria, semanal o mensual con detección de conflictos y reconciliación tras suspensión.
+*   **Acciones de Energía:** Apagar, Reiniciar, Suspender, Reiniciar a BIOS/UEFI, Hibernar y Bloquear equipo.
+*   **6 Temas WCAG 2.1:** Dark, Light, Nordic Night, Dracula, Blood Moon y Alto Contraste (AAA).
+*   **Multi-idioma (4 idiomas):** Español, Inglés, Portugués y Francés.
+*   **CLI y Portabilidad:** soporta `--minimized`, `--abort-shutdown` y modo portable creando un archivo vacío `portable.flag` junto al ejecutable.
 
-## 📥 Descarga e Instalación
+## Descarga e Instalación
 
 1.  Ve a la sección de **[Releases](https://github.com/Gerkio/GRKPowerSloth/releases)**.
 2.  Descarga el archivo `GRK_PowerSloth.exe`.
-3.  ¡Listo! Es portable, no requiere instalación.
+3.  Ejecútalo directamente: es portable y no requiere instalación.
 
-## 🛠️ Tecnologías
+## Tecnologías y Requisitos
 
-*   **Lenguaje:** Python 3.12+
-*   **GUI:** PyQt6 (Modern & Responsive UI)
-*   **Sistema:** Windows API
+*   **Lenguaje:** Python 3.12+ (Windows 10/11 x64)
+*   **Dependencias runtime:** `PyQt6>=6.6.0`, `psutil>=5.9.0`
+*   **Sistema:** Win32 / COM nativo (`ctypes`) y biblioteca estándar de Python (`urllib.request`, `hashlib`, `logging`)
 
 ---
-*Desarrollado con ❤️ por **Gerkio***
+*Desarrollado por **Gerkio***
